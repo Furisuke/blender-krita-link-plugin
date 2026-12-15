@@ -5,7 +5,7 @@ from multiprocessing.connection import Client
 from multiprocessing import shared_memory
 import asyncio
 import traceback
-from .lb import shared_memory_context, check_shared_memory_exists, shm_name
+from .lb import shared_memory_context, check_shared_memory_exists, shm_name, read_authkey, authkey_path
 from .logger import logger, configure_logger
 
 
@@ -78,7 +78,15 @@ class ConnectionManager:
         configure_logger(self.port)
         def thread():
             try:
-                with Client(("localhost", self.port), authkey=b"2137") as connection:
+                try:
+                    authkey = read_authkey(self.port)
+                except OSError as key_err:
+                    logger.error(
+                        "No auth key at %s - start the link in Blender first (%s)",
+                        authkey_path(self.port), key_err,
+                    )
+                    raise
+                with Client(("localhost", self.port), authkey=authkey) as connection:
                     logger.info("connection client created")
                     self.connection = connection
                     on_connect()

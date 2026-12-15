@@ -1,5 +1,7 @@
 from multiprocessing.connection import Connection, Listener, Client
 import hashlib
+import os
+import secrets
 from threading import Thread, Event
 from multiprocessing import shared_memory
 import bpy
@@ -45,9 +47,40 @@ def shm_name(prefix: str, port, image_name=None) -> str:
     return "bkl" + str(port) + "_" + digest
 
 
+AUTHKEY_DIR = os.path.join(os.path.expanduser("~"), ".config", "blender-krita-link")
+
+
+def authkey_path(port) -> str:
+    return os.path.join(AUTHKEY_DIR, "authkey-" + str(port))
+
+
+def create_authkey(port) -> bytes:
+    """Create a fresh random auth key for this listener and store it in a file
+    only the current user can read. Krita reads it when connecting.
+
+    The connection uses multiprocessing (pickle), so anyone who can connect can
+    run code in Blender; a hard-coded key would let any local process do so.
+    """
+    key = secrets.token_hex(32).encode("ascii")
+    os.makedirs(AUTHKEY_DIR, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(AUTHKEY_DIR, 0o700)
+    except OSError:
+        pass
+    path = authkey_path(port)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, key)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    return key
+
+
 class KritaConnection:
     PORT = 65431
-    PASS = b"2137"
+    PASS: bytes = b""  # random per listener, see create_authkey()
     LINK_INSTANCE = None
     STATUS: str = "listening"
     CONNECTION = None
@@ -66,7 +99,7 @@ class KritaConnection:
         elif self.listener is not None:
             logger.info("accepting")
             with Client(
-                ("localhost", KritaConnection.PORT), authkey=b"2137"
+                ("localhost", KritaConnection.PORT), authkey=KritaConnection.PASS
             ) as connection:
                 self.__STOP_SIGNAL.set()
                 connection.send("close")
@@ -75,7 +108,7 @@ class KritaConnection:
         if self.listener is not None:
             logger.info("accepting")
             with Client(
-                 self.listener.address, authkey=b"2137"
+                 self.listener.address, authkey=KritaConnection.PASS
             ) as connection:
                 connection.send("close")
                 self.listener.close()
@@ -319,6 +352,7 @@ class KritaConnection:
             KritaConnection.LINK_INSTANCE = self
             address = ("localhost", KritaConnection.PORT)
             self.update_message("listening")
+            KritaConnection.PASS = create_authkey(KritaConnection.PORT)
             self.listener = Listener(address, authkey=KritaConnection.PASS)
             listener = self.listener
             conn = listener.accept()

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import time
 from threading import Timer
 from .qt_compat import QObject, EvMouseButtonPress, EvWheel
@@ -93,3 +94,16 @@ def shm_name(prefix: str, port, image_name=None) -> str:
         return raw
     digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
     return "bkl" + str(port) + "_" + digest
+
+
+AUTHKEY_DIR = os.path.join(os.path.expanduser("~"), ".config", "blender-krita-link")
+
+
+def authkey_path(port) -> str:
+    return os.path.join(AUTHKEY_DIR, "authkey-" + str(port))
+
+
+def read_authkey(port) -> bytes:
+    """Auth key written by the Blender add-on when it starts listening."""
+    with open(authkey_path(port), "rb") as f:
+        return f.read().strip()
