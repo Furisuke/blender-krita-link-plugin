@@ -43,6 +43,7 @@ try:
         QPushButton,
         QSizePolicy,
         QSpacerItem,
+        QSpinBox,
         QWidget,
     )
     try:
@@ -113,6 +114,7 @@ except (ImportError, ModuleNotFoundError):
         QPushButton,
         QSizePolicy,
         QSpacerItem,
+        QSpinBox,
         QWidget,
     )
     from PyQt6.QtOpenGLWidgets import QOpenGLWidget

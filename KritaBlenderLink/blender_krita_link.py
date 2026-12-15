@@ -26,6 +26,8 @@ from .qt_compat import (
     NoPen,
     Format_Grayscale8,
     pyqtSignal,
+    QSpinBox,
+    QLabel,
 )
 import time
 import traceback
@@ -47,11 +49,12 @@ from .logger import logger
 DOCKER_TITLE = "Blender Krita Link"
 
 
-def select_polygons(document, faces):
+def select_polygons(document, faces, grow=0):
     """Replace the document's selection with the given UV polygons.
 
     faces: polygons as lists of [u, v] in image space (0..1, y down), as sent
-    by Blender. They are filled into an 8-bit mask that becomes the selection.
+    by Blender. They are filled into an 8-bit mask that becomes the selection,
+    grown by `grow` pixels (padding against seams) when grow > 0.
     """
     if document is None or not faces:
         return
@@ -78,6 +81,8 @@ def select_polygons(document, faces):
         )
     selection = Selection()
     selection.setPixelData(QByteArray(raw), 0, 0, width, height)
+    if grow > 0:
+        selection.grow(grow, grow)
     document.setSelection(selection)
 
     # Document.setSelection() does not rebuild the selection outline, so the
@@ -192,6 +197,25 @@ class BlenderKritaLink(DockWidget):
             lambda state: self.on_uv_option_change("uvMirror", state)
         )
         uv_options_row.addWidget(self.uv_mirror_checkbox)
+
+        # grow the selection made by Select, so fills overlap UV seams a little
+        select_row = QHBoxLayout()
+        select_row.addWidget(QLabel("Select grow"))
+        self.select_grow_spinbox = QSpinBox()
+        self.select_grow_spinbox.setRange(0, 64)
+        self.select_grow_spinbox.setSuffix(" px")
+        self.select_grow_spinbox.setToolTip(
+            "Grow the selection made by Select by this many pixels (0: no grow), "
+            "so that fills reach a little past the UV borders."
+        )
+        grow = Settings.getSetting("uvSelectGrow")
+        self.select_grow_spinbox.setValue(2 if grow is None else int(grow))
+        self.select_grow_spinbox.valueChanged.connect(
+            lambda value: Settings.setSetting("uvSelectGrow", int(value))
+        )
+        select_row.addWidget(self.select_grow_spinbox)
+        select_row.addStretch(1)
+        self.central_widget.uvs.layout().insertLayout(2, select_row)
         self.uv_options_row = uv_options_row
         self.central_widget.uvs.layout().insertLayout(1, uv_options_row)
 
@@ -282,7 +306,9 @@ class BlenderKritaLink(DockWidget):
         self.send_pixels_debouncer = Debouncer(self.send_pixels, 0.2)
         connection_module.UV_REFRESH_HOOK = self.refresh_uv_overlay_now
         self.select_polygons_signal.connect(
-            lambda faces: select_polygons(Krita.instance().activeDocument(), faces)
+            lambda faces: select_polygons(
+                Krita.instance().activeDocument(), faces, self.select_grow_pixels()
+            )
         )
 
         # self.centralWidget.UVColorButton.clicked.connect(openColorDialog)
@@ -542,6 +568,12 @@ class BlenderKritaLink(DockWidget):
             "options": {"mirror": True if mirror is None else bool(mirror)},
         }))
         logger.debug("select_uvs: %s", format_message(uvs))
+
+    def select_grow_pixels(self) -> int:
+        try:
+            return int(self.select_grow_spinbox.value())
+        except Exception:
+            return 0
 
     def on_uv_option_change(self, key, state):
         Settings.setSetting(key, state == Checked or state == 2)
