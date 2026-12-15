@@ -123,6 +123,20 @@ class BlenderKritaLink(DockWidget):
             lambda state: self.on_uv_option_change("uvFromImage", state)
         )
         uv_options_row.addWidget(self.uv_from_image_checkbox)
+
+        self.uv_mirror_checkbox = QCheckBox("Mirror UVs")
+        self.uv_mirror_checkbox.setToolTip(
+            "Also show the UVs that Mirror modifiers create on the mirrored side "
+            "(Mirror U/V and their offsets)."
+        )
+        mirror = Settings.getSetting("uvMirror")
+        self.uv_mirror_checkbox.setCheckState(
+            Checked if (mirror is None or mirror) else Unchecked
+        )
+        self.uv_mirror_checkbox.stateChanged.connect(
+            lambda state: self.on_uv_option_change("uvMirror", state)
+        )
+        uv_options_row.addWidget(self.uv_mirror_checkbox)
         self.uv_options_row = uv_options_row
         self.central_widget.uvs.layout().insertLayout(1, uv_options_row)
 
@@ -464,7 +478,11 @@ class BlenderKritaLink(DockWidget):
         my_overlay.show()
 
     def select_uvs(self):
-        uvs = asyncio.run(self.connection.request({"type": "SELECT_UVS"}))
+        mirror = Settings.getSetting("uvMirror")
+        uvs = asyncio.run(self.connection.request({
+            "type": "SELECT_UVS",
+            "options": {"mirror": True if mirror is None else bool(mirror)},
+        }))
         logger.debug("select_uvs: %s", format_message(uvs))
 
     def on_uv_option_change(self, key, state):

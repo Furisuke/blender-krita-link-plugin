@@ -1912,14 +1912,49 @@ def _target_faces(bm, slots, only_selected):
     ]
 
 
+def _mirror_uv_polygons(obj, polys):
+    """Add the UVs that obj's Mirror modifiers create on the mirrored side.
+
+    polys are lists of (u, v) in Blender UV space. With Mirror U/V on, the
+    mirrored copy gets u' = 1 - u + Offset U (v likewise), then the Offset
+    Copy U/V shift. With both off and no copy offset the copy lies on top of
+    the original UVs, so nothing is added. Each enabled axis mirrors
+    everything before it, like the modifier does.
+    """
+    for mod in obj.modifiers:
+        if mod.type != "MIRROR" or not mod.show_viewport:
+            continue
+        flip_u, flip_v = mod.use_mirror_u, mod.use_mirror_v
+        off_u, off_v = mod.mirror_offset_u, mod.mirror_offset_v
+        copy_u, copy_v = mod.offset_u, mod.offset_v
+        if not (flip_u or flip_v or copy_u or copy_v):
+            continue
+        for axis_enabled in mod.use_axis:
+            if not axis_enabled:
+                continue
+            mirrored = [
+                [
+                    (
+                        ((1.0 - u + off_u) if flip_u else u) + copy_u,
+                        ((1.0 - v + off_v) if flip_v else v) + copy_v,
+                    )
+                    for u, v in poly
+                ]
+                for poly in polys
+            ]
+            polys = polys + mirrored
+    return polys
+
+
 def getUvOverlay(options=None):
+    mirror = bool((options or {}).get("mirror", False))
     list = []
     for obj, slots, only_selected in _uv_targets(options):
-        for d in getUvFromObject(obj, slots, only_selected):
+        for d in getUvFromObject(obj, slots, only_selected, mirror):
             list.append(d)
     return list
 
-def getUvFromObject(selected_object, slots=None, only_selected=True):
+def getUvFromObject(selected_object, slots=None, only_selected=True, mirror=False):
     if not _has_uvs(selected_object):
         logger.warning("does not have UV data.")
         return []
@@ -1932,8 +1967,15 @@ def getUvFromObject(selected_object, slots=None, only_selected=True):
         if not bm.loops.layers.uv:
             return list
         uv_layer = bm.loops.layers.uv.active
-        for f in _target_faces(bm, slots, only_selected):
-            list.append([[l[uv_layer].uv[0], 1 - l[uv_layer].uv[1]] for l in f.loops])
+        polys = [
+            [(l[uv_layer].uv[0], l[uv_layer].uv[1]) for l in f.loops]
+            for f in _target_faces(bm, slots, only_selected)
+        ]
+        if mirror:
+            polys = _mirror_uv_polygons(selected_object, polys)
+        # Krita expects [u, 1 - v] (image space, y down)
+        for poly in polys:
+            list.append([[u, 1 - v] for u, v in poly])
         return list
     finally:
         bm.free()

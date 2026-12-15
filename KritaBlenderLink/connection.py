@@ -64,9 +64,12 @@ def uv_overlay_options(conn_manager) -> dict:
     ]
     from_image = Settings.getSetting("uvFromImage")
     from_image = True if from_image is None else bool(from_image)
+    mirror = Settings.getSetting("uvMirror")
+    mirror = True if mirror is None else bool(mirror)
     return {
         "source": "image" if (from_image and images) else "selection",
         "images": images,
+        "mirror": mirror,
     }
 
 
