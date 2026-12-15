@@ -1,3 +1,4 @@
+import hashlib
 import time
 from threading import Timer
 from .qt_compat import QObject, EvMouseButtonPress, EvWheel
@@ -76,3 +77,19 @@ def check_shared_memory_exists(name):
         return True
     except FileNotFoundError:
         return False
+
+
+def shm_name(prefix: str, port, image_name=None) -> str:
+    """Shared memory segment name, identical on the Krita and Blender side.
+
+    macOS limits POSIX shared memory names to 31 characters (including the
+    leading slash Python adds), so long or non-ASCII image names would fail to
+    link. Short ASCII names keep the old format; anything else is hashed.
+    """
+    raw = prefix + str(port)
+    if image_name is not None:
+        raw += "_" + str(image_name)
+    if len(raw) <= 29 and raw.isascii():
+        return raw
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    return "bkl" + str(port) + "_" + digest

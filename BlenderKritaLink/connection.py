@@ -1,4 +1,5 @@
 from multiprocessing.connection import Connection, Listener, Client
+import hashlib
 from threading import Thread, Event
 from multiprocessing import shared_memory
 import bpy
@@ -26,6 +27,22 @@ def shared_memory_context(name: str, size: int, destroy: bool, create=bool):
             shm.unlink()
         else:
             shm.close()
+
+
+def shm_name(prefix: str, port, image_name=None) -> str:
+    """Shared memory segment name, identical on the Krita and Blender side.
+
+    macOS limits POSIX shared memory names to 31 characters (including the
+    leading slash Python adds), so long or non-ASCII image names would fail to
+    link. Short ASCII names keep the old format; anything else is hashed.
+    """
+    raw = prefix + str(port)
+    if image_name is not None:
+        raw += "_" + str(image_name)
+    if len(raw) <= 29 and raw.isascii():
+        return raw
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    return "bkl" + str(port) + "_" + digest
 
 
 class KritaConnection:
@@ -117,7 +134,7 @@ class KritaConnection:
             d.size[1] * bdepth * d.size[0],
         )
         with shared_memory_context(
-            name="blender-krita"+str(KritaConnection.PORT),
+            name=shm_name("blender-krita", KritaConnection.PORT),
             size=lenght * bdepth,
             destroy=False,
             create=False,
@@ -169,7 +186,7 @@ class KritaConnection:
                 for image in msg["data"]["names"]:
                 
                     with shared_memory_context(
-                        name="krita-blender"+str(KritaConnection.PORT)+"_"+image,
+                        name=shm_name("krita-blender", KritaConnection.PORT, image),
                         size=size[0]*size[1]*pixelsize*4,
                         destroy=False,
                         create=False,

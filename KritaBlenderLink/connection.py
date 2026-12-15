@@ -5,7 +5,7 @@ from multiprocessing.connection import Client
 from multiprocessing import shared_memory
 import asyncio
 import traceback
-from .lb import shared_memory_context, check_shared_memory_exists
+from .lb import shared_memory_context, check_shared_memory_exists, shm_name
 from .logger import logger, configure_logger
 
 
@@ -156,7 +156,7 @@ class ConnectionManager:
         logger.debug("unlink memory for %s", image_name)
         self.release_memory(image_name)
         linked_image = self.linked_images[image_name]
-        name ="krita-blender"+str(ConnectionManager.port)+"_"+str(image_name)
+        name = shm_name("krita-blender", ConnectionManager.port, image_name)
 
         try:
             linked_image["memoryObject"] = shared_memory.SharedMemory(
@@ -311,7 +311,7 @@ def blender_image_as_new_layer(image_object, conn_manager):
         image_object["size"][0] * image_object["size"][1] * pixel_size * 4,
     )
     with shared_memory_context(
-        name="blender-krita"+str(ConnectionManager.port),
+        name=shm_name("blender-krita", ConnectionManager.port),
         destroy=True,
         size=image_object["size"][0] * image_object["size"][1] * pixel_size * 4,
         create=True,
