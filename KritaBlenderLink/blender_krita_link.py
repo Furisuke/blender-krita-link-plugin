@@ -328,7 +328,7 @@ class BlenderKritaLink(DockWidget):
         kv = [(key, value) for key, value in self.connection.linked_images.items()]
         for image_name, img in kv:
             if img["document"] not in Krita.instance().documents():
-                img["memoryObject"].unlink()
+                self.connection.release_memory(image_name)
                 del self.connection.linked_images[image_name]
         ImageList.instance.refresh_signal.emit(images["data"])
 

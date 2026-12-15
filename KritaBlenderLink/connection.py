@@ -99,10 +99,8 @@ class ConnectionManager:
                         except Exception as e:
                             logger.error("Error on receiving messages: %s\n%s", e, traceback.format_exc())
                             self.connection = None
-                            for img_name,img in self.linked_images.items():
-                                if img["memoryObject"] and check_shared_memory_exists("krita-blender"+str(ConnectionManager.port)+"_"+str(img_name)):
-                                    img["memoryObject"].unlink()
-                                    img["memoryObject"]= None
+                            for img_name in list(self.linked_images.keys()):
+                                self.release_memory(img_name)
                             break
             except Exception as conn_err:
                 logger.error("Failed to establish connection to Blender on port %s: %s", self.port, conn_err)
@@ -114,9 +112,8 @@ class ConnectionManager:
     def disconnect(self):
         """gets called when user closes connection"""
 
-        for img_name,img in self.linked_images.items():
-            if img["memoryObject"] and check_shared_memory_exists("krita-blender"+str(ConnectionManager.port)+"_"+str(img_name)):
-                img["memoryObject"].unlink()
+        for img_name in list(self.linked_images.keys()):
+            self.release_memory(img_name)
         self.linked_images = {}
         if self.connection:
             self.connection.close()
@@ -135,30 +132,47 @@ class ConnectionManager:
                 if listener.event_type == event_type:
                     listener.recieve_message(message=message)
 
-    def resize_memory(self, canvas_bytes_len:int,image_name:str):
-        logger.debug("unlink memory for %s", image_name)
-        linked_image = self.linked_images[image_name]
+    def release_memory(self, image_name: str):
+        """close and unlink the shared memory of a linked image, if any"""
+        linked_image = self.linked_images.get(image_name)
+        if not linked_image:
+            return
+        shm = linked_image.get("memoryObject")
+        linked_image["memoryObject"] = None
+        if shm is None:
+            return
         try:
-            if linked_image["memoryObject"]:
-                linked_image["memoryObject"].unlink()
-
+            shm.close()
+        except Exception as e:
+            logger.debug("memory close exception: %s", e)
+        try:
+            shm.unlink()
+        except FileNotFoundError:
+            pass
         except Exception as e:
             logger.debug("memory unlink exception: %s", e)
-        name ="krita-blender"+str(ConnectionManager.port)+"_"+str(image_name)
 
-        if linked_image["memoryObject"] and check_shared_memory_exists(name):
-            linked_image["memoryObject"].unlink()
-            linked_image["memoryObject"] = None
+    def resize_memory(self, canvas_bytes_len:int,image_name:str):
+        logger.debug("unlink memory for %s", image_name)
+        self.release_memory(image_name)
+        linked_image = self.linked_images[image_name]
+        name ="krita-blender"+str(ConnectionManager.port)+"_"+str(image_name)
 
         try:
             linked_image["memoryObject"] = shared_memory.SharedMemory(
                 name=name, create=True, size=canvas_bytes_len
             )
             logger.info("shared memory created: %s", name)
-        except Exception as e:
-            logger.debug("shared memory creation failed (file might exist), attempting attach: %s", e)
+        except FileExistsError as e:
+            logger.debug("shared memory already exists, replacing it: %s", e)
+            try:
+                stale = shared_memory.SharedMemory(name=name, create=False)
+                stale.close()
+                stale.unlink()
+            except Exception as e2:
+                logger.debug("stale memory cleanup failed: %s", e2)
             linked_image["memoryObject"] = shared_memory.SharedMemory(
-                name=name, create=False, size=canvas_bytes_len
+                name=name, create=True, size=canvas_bytes_len
             )
 
     def send_message(self, message):
@@ -177,7 +191,7 @@ class ConnectionManager:
     def remove_link(self,image_name:str):
         keys = [x for x in self.linked_images.keys()]
         if image_name in keys:
-            self.linked_images[image_name]["memoryObject"].unlink()
+            self.release_memory(image_name)
             del self.linked_images[image_name]
         asyncio.run(self.request({"data": "", "type": "GET_IMAGES"}))
 
@@ -223,6 +237,7 @@ def link_image(image, conn_manager: ConnectionManager):
     doc = Krita.instance().activeDocument()
     depth = int(doc.colorDepth()[1:]) // 2
     size = [doc.width(), doc.height()]
+    conn_manager.release_memory(image["name"])
     conn_manager.linked_images[image["name"]] = {
         "type":"document",
         "document":doc,
@@ -247,6 +262,7 @@ def link_layer(image, conn_manager: ConnectionManager):
     depth = int(doc.colorDepth()[1:]) // 2
     size = [doc.width(), doc.height()]
     logger.info("linking active layer: %s", doc.activeNode().name() if doc.activeNode() else "None")
+    conn_manager.release_memory(image["name"])
 
     conn_manager.linked_images[image["name"]] = {
         "type":"layer",

@@ -64,23 +64,27 @@ def get_q_view(view):
 
 
 def get_transform(view):
-    canvas = view.canvas()
+    """image pixel space (origin at the image centre) -> overlay widget space.
+
+    view.flakeToCanvasTransform() is only a translation; zoom, resolution (ppi)
+    and HiDPI scaling live in view.flakeToImageTransform(). Building the scale
+    from canvas.zoomLevel() breaks when ppi != 72 or devicePixelRatio != 1
+    (issue #28), so compose the real transforms instead.
+    """
     document = view.document()
     q_view = get_q_view(view)
     if q_view is None:
         logger.warning("get_transform: view is None")
         return QTransform()
 
-    zoom = (canvas.zoomLevel())
-    transform = QTransform()
+    image_to_flake, invertible = view.flakeToImageTransform().inverted()
+    if not invertible:
+        logger.warning("get_transform: flakeToImageTransform is not invertible")
+        return QTransform()
 
-    transform.translate(view.flakeToCanvasTransform().dx(),view.flakeToCanvasTransform().dy())
-    transform.rotate(canvas.rotation())
-
-    transform.translate(document.width()*zoom/2,document.height()*zoom/2)
-
-    transform.scale(zoom, zoom)
-    return transform
+    # polygons are stored relative to the image centre
+    centre = QTransform.fromTranslate(document.width() / 2, document.height() / 2)
+    return centre * image_to_flake * view.flakeToCanvasTransform()
 
 
 class VieportResizeListener(QObject):
@@ -175,10 +179,11 @@ class UvOverlay(QWidget):
             painter.setTransform(get_transform(self.view), combine=True)
             painter.setPen(NoPen)
 
-            document = view.document()
-            zoom = (canvas.zoomLevel())
             pen_weight = Settings.getSetting("uv_width") if Settings.getSetting("uv_width") is not None else 1
-            painter.setPen(QPen(UvOverlay.COLOR, 0.5 * pen_weight / zoom, SolidLine))
+            # cosmetic pen: line width stays constant on screen regardless of zoom
+            pen = QPen(UvOverlay.COLOR, 0.5 * pen_weight, SolidLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
             for p in self._polygons:
                 painter.drawPolygon(p)
 
