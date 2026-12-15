@@ -82,6 +82,7 @@ class KritaConnection:
     PORT = 65431
     PASS: bytes = b""  # random per listener, see create_authkey()
     LINK_INSTANCE = None
+    UV_OPTIONS = None  # last UV overlay options sent by Krita
     STATUS: str = "listening"
     CONNECTION = None
     listener = None
@@ -299,9 +300,10 @@ class KritaConnection:
 
             case "SELECT_UVS":
                 logger.info("sending UV data: ")
-                # print(bpy.context.scene,bpy.context.view_layer,bpy.context.view_layer.objects.active)
-                logger.info("sending UV data2 ")
-                data = getUvOverlay()
+                # selection from Blender's selected faces, never from the image mode
+                options = dict(msg.get("options") or {})
+                options["source"] = "selection"
+                data = getUvOverlay(options)
                 conn.send(
                     {
                         "type": "SELECT_UVS",
@@ -313,7 +315,9 @@ class KritaConnection:
 
             case "GET_UV_OVERLAY":
                 logger.info("getting uv overlay")
-                data = getUvOverlay()
+                if "options" in msg:
+                    KritaConnection.UV_OPTIONS = msg["options"]
+                data = getUvOverlay(KritaConnection.UV_OPTIONS)
                 conn.send(
                     {
                         "type": "GET_UV_OVERLAY",

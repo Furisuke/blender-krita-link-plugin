@@ -1863,14 +1863,63 @@ def _selected_and_active_objects():
     return objects
 
 
-def getUvOverlay():
+def _node_tree_uses_images(node_tree, image_names, visited):
+    if node_tree is None or node_tree in visited:
+        return False
+    visited.add(node_tree)
+    for node in node_tree.nodes:
+        if node.type == "TEX_IMAGE" and node.image and node.image.name in image_names:
+            return True
+        if node.type == "GROUP" and _node_tree_uses_images(node.node_tree, image_names, visited):
+            return True
+    return False
+
+
+def _uv_targets(options):
+    """[(object, material slot indices or None, only selected faces)].
+
+    options["source"] == "image": every mesh object in the view layer, limited
+    to the faces whose material uses one of options["images"], whatever is
+    selected. Otherwise (and for older Krita plugins that send no options) the
+    selected/active objects and their selected faces, as before.
+    """
+    options = options or {}
+    images = set(options.get("images") or [])
+    if options.get("source") == "image" and images:
+        materials = {
+            m for m in bpy.data.materials
+            if m.use_nodes and _node_tree_uses_images(m.node_tree, images, set())
+        }
+        targets = []
+        for obj in bpy.context.view_layer.objects:
+            if not _has_uvs(obj):
+                continue
+            slots = {
+                i for i, slot in enumerate(obj.material_slots)
+                if slot.material in materials
+            }
+            if slots:
+                targets.append((obj, slots, False))
+        return targets
+    return [(obj, None, True) for obj in _selected_and_active_objects()]
+
+
+def _target_faces(bm, slots, only_selected):
+    return [
+        f for f in bm.faces
+        if (not only_selected or f.select)
+        and (slots is None or f.material_index in slots)
+    ]
+
+
+def getUvOverlay(options=None):
     list = []
-    for obj in _selected_and_active_objects():
-        for d in getUvFromObject(obj):
+    for obj, slots, only_selected in _uv_targets(options):
+        for d in getUvFromObject(obj, slots, only_selected):
             list.append(d)
     return list
 
-def getUvFromObject(selected_object):
+def getUvFromObject(selected_object, slots=None, only_selected=True):
     if not _has_uvs(selected_object):
         logger.warning("does not have UV data.")
         return []
@@ -1878,33 +1927,23 @@ def getUvFromObject(selected_object):
     logger.debug("mode: %s", selected_object.mode)
     bm = _mesh_bmesh(selected_object)
     try:
-        bm.verts.ensure_lookup_table()
-        bm.edges.ensure_lookup_table()
         bm.faces.ensure_lookup_table()
-        data = get_island_info_from_bmesh(bm, True)
         list = []
-        if not data:
+        if not bm.loops.layers.uv:
             return list
         uv_layer = bm.loops.layers.uv.active
-
-        for d in data:
-            fcs = d["faces"]
-            for f in fcs:
-                loops = []
-                for u in f["face"].loops:
-                    loop = [u[uv_layer].uv[0], 1 - u[uv_layer].uv[1]]
-                    loops.append(loop)
-                list.append(loops)
+        for f in _target_faces(bm, slots, only_selected):
+            list.append([[l[uv_layer].uv[0], 1 - l[uv_layer].uv[1]] for l in f.loops])
         return list
     finally:
         bm.free()
 
 #code here is taken or heavily inspired from pribambase made by lampysprites
 
-def get_fast_hash(): 
-    raw_str = ""
+def get_fast_hash(options=None):
+    raw_str = repr(sorted((options or {}).items()))
     t = time()
-    for o in _selected_and_active_objects():
+    for o, slots, only_selected in _uv_targets(options):
         raw_str+= o.name 
         if not _has_uvs(o):
             logger.warning("does not have UV data.")
@@ -1912,15 +1951,13 @@ def get_fast_hash():
         logger.debug("mode: %s", o.mode)
         bm = _mesh_bmesh(o)
         try:
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
             bm.faces.ensure_lookup_table()
 
             if not bm.loops.layers.uv:
                 continue
             uv_layer = bm.loops.layers.uv.verify()
 
-            selected_faces = [f for f in bm.faces if f.select] 
+            selected_faces = _target_faces(bm, slots, only_selected)
             raw_str += str(len(selected_faces))
             uv_sum=0.1235435
 

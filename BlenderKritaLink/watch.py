@@ -22,11 +22,11 @@ class UvWatch:
         try:
             ImageManager.UPDATING_IMAGE.acquire()
             logger.debug("perfcheck 1: %s", time()-t)
-            new_hash = get_fast_hash()
+            new_hash = get_fast_hash(KritaConnection.UV_OPTIONS)
             logger.debug("perfcheck 2: %s", time()-t)
             logger.debug("hashing func: %s (last: %s)", new_hash, self.last_hash)
             if new_hash != self.last_hash and KritaConnection.CONNECTION != None:
-                dd = getUvOverlay() 
+                dd = getUvOverlay(KritaConnection.UV_OPTIONS)
                 logger.info("uv data changed, sending overlay")
                 KritaConnection.CONNECTION.send(
                             {

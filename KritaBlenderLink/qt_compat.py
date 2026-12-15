@@ -31,6 +31,7 @@ try:
     )
     from PyQt5.QtWidgets import (
         QAbstractScrollArea,
+        QCheckBox,
         QColorDialog,
         QHBoxLayout,
         QLabel,
@@ -99,6 +100,7 @@ except (ImportError, ModuleNotFoundError):
     )
     from PyQt6.QtWidgets import (
         QAbstractScrollArea,
+        QCheckBox,
         QColorDialog,
         QHBoxLayout,
         QLabel,

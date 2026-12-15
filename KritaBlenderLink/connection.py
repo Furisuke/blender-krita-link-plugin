@@ -44,6 +44,44 @@ class MessageListener:
             self.destroy()
 
 
+
+# set by the docker: called after linking/unlinking so the UV overlay follows
+UV_REFRESH_HOOK = None
+
+
+def uv_overlay_options(conn_manager) -> dict:
+    """Options for GET_UV_OVERLAY: which UVs Blender should send back.
+
+    With "From linked image" on, Blender sends the UVs of every face whose
+    material uses an image linked to the active document, so nothing has to be
+    selected in Blender. Without a linked image it falls back to the faces
+    selected in Blender, as before.
+    """
+    doc = Krita.instance().activeDocument()
+    images = [
+        name for name, linked in conn_manager.linked_images.items()
+        if doc is not None and linked.get("document") == doc
+    ]
+    from_image = Settings.getSetting("uvFromImage")
+    from_image = True if from_image is None else bool(from_image)
+    return {
+        "source": "image" if (from_image and images) else "selection",
+        "images": images,
+    }
+
+
+def uv_overlay_request(conn_manager) -> dict:
+    return {"type": "GET_UV_OVERLAY", "options": uv_overlay_options(conn_manager)}
+
+
+def refresh_uv_overlay():
+    if UV_REFRESH_HOOK is not None:
+        try:
+            UV_REFRESH_HOOK()
+        except Exception as e:
+            logger.error("UV overlay refresh failed: %s", e)
+
+
 class ConnectionManager:
     port = 65431
     connection = None
@@ -202,6 +240,7 @@ class ConnectionManager:
             self.release_memory(image_name)
             del self.linked_images[image_name]
         asyncio.run(self.request({"data": "", "type": "GET_IMAGES"}))
+        refresh_uv_overlay()
 
     def get_image(self,image_name:str):
         return next(filter(lambda x: x["name"]==image_name,self.images))
@@ -263,6 +302,7 @@ def link_image(image, conn_manager: ConnectionManager):
     conn_manager.resize_memory(size[0] * size[1] * depth,image["name"])
 
     asyncio.run(conn_manager.request({"data": "", "type": "GET_IMAGES"}))
+    refresh_uv_overlay()
 
 
 def link_layer(image, conn_manager: ConnectionManager): 
@@ -280,6 +320,7 @@ def link_layer(image, conn_manager: ConnectionManager):
     }
     conn_manager.resize_memory(size[0] * size[1] * depth,image["name"])
     asyncio.run(conn_manager.request({"data": "", "type": "GET_IMAGES"}))
+    refresh_uv_overlay()
 
 
 def refresh_document(doc):  # TODO: duplicated code, move somewhere else
@@ -353,7 +394,6 @@ def open_as_new_document(image, conn_manager: ConnectionManager, link:bool = Fal
     Krita.instance().activeWindow().addView(newDocument)
     blender_image_as_new_layer(image,conn_manager)
     if link: 
-        asyncio.run(conn_manager.request({"type": "GET_UV_OVERLAY"}))
         link_image(image,conn_manager)  
         
 

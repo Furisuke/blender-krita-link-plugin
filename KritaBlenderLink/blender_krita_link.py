@@ -16,12 +16,16 @@ from .qt_compat import (
     Unchecked,
     ShowAlphaChannel,
     HexArgb,
+    QCheckBox,
+    QHBoxLayout,
 )
 import time
 import traceback
 
+from . import connection as connection_module
 from .connection import (
     ConnectionManager,
+    uv_overlay_request,
     MessageListener,
     change_memory,
     format_message,
@@ -103,6 +107,24 @@ class BlenderKritaLink(DockWidget):
             Checked if Settings.getSetting("showUVs") else Unchecked
         )
         self.central_widget.ShowUVCheckbox.stateChanged.connect(on_uv_show)
+
+        # which UVs to show: from the linked image (default) or Blender's selection
+        uv_options_row = QHBoxLayout()
+        self.uv_from_image_checkbox = QCheckBox("From linked image")
+        self.uv_from_image_checkbox.setToolTip(
+            "Show the UVs of every face whose material uses the image linked to this "
+            "document, without selecting anything in Blender. Off: faces selected in Blender."
+        )
+        from_image = Settings.getSetting("uvFromImage")
+        self.uv_from_image_checkbox.setCheckState(
+            Checked if (from_image is None or from_image) else Unchecked
+        )
+        self.uv_from_image_checkbox.stateChanged.connect(
+            lambda state: self.on_uv_option_change("uvFromImage", state)
+        )
+        uv_options_row.addWidget(self.uv_from_image_checkbox)
+        self.uv_options_row = uv_options_row
+        self.central_widget.uvs.layout().insertLayout(1, uv_options_row)
 
         def open_color_dialog():
             color = QColorDialog.getColor(
@@ -189,6 +211,7 @@ class BlenderKritaLink(DockWidget):
         )
         # creating debounce for clicking send data too many times in a second
         self.send_pixels_debouncer = Debouncer(self.send_pixels, 0.2)
+        connection_module.UV_REFRESH_HOOK = self.refresh_uv_overlay_now
 
         # self.centralWidget.UVColorButton.clicked.connect(openColorDialog)
         self.central_widget.UVColorButton.installEventFilter(self.filter)
@@ -417,6 +440,8 @@ class BlenderKritaLink(DockWidget):
         logger.info("active view changed")
         self.get_image_data()
         self.attach_uv_viewer()
+        # another document may be linked to other images
+        self.refresh_uv_overlay_now()
 
     def attach_uv_viewer(self):
         active_window = Krita.instance().activeWindow()
@@ -442,8 +467,18 @@ class BlenderKritaLink(DockWidget):
         uvs = asyncio.run(self.connection.request({"type": "SELECT_UVS"}))
         logger.debug("select_uvs: %s", format_message(uvs))
 
+    def on_uv_option_change(self, key, state):
+        Settings.setSetting(key, state == Checked or state == 2)
+        self.refresh_uv_overlay_now()
+
+    def refresh_uv_overlay_now(self):
+        self.uv_overlay_debouncer.last_time = 0
+        self.uv_overlay_debouncer.cal()
+
     def get_uv_overlay(self):
-        asyncio.run(self.connection.request({"type": "GET_UV_OVERLAY"}))
+        if self.connection is None or self.connection.connection is None:
+            return
+        asyncio.run(self.connection.request(uv_overlay_request(self.connection)))
 
     def handle_uv_response(self, message):
         action = Krita.instance().action("select_shapes")
