@@ -1833,77 +1833,85 @@ def getUvData():
                 list.append(loops)
     return list
 
+def _mesh_bmesh(obj):
+    """bmesh of obj's mesh. Caller must free() it.
+
+    Reads the live edit-mesh in Edit Mode (obj.data is stale there) and the
+    mesh itself otherwise, without making a temporary mesh copy: the old
+    data.copy() calls were never removed and piled up as orphan meshes.
+    """
+    if obj.mode == "EDIT":
+        return bmesh.from_edit_mesh(obj.data).copy()
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    return bm
+
+
+def _has_uvs(obj):
+    return (
+        obj is not None
+        and obj.type == "MESH"
+        and hasattr(obj.data, "uv_layers")
+        and obj.data.uv_layers.active is not None
+    )
+
+
+def _selected_and_active_objects():
+    objects = set(bpy.context.view_layer.objects.selected)
+    if bpy.context.view_layer.objects.active is not None:
+        objects.add(bpy.context.view_layer.objects.active)
+    return objects
+
+
 def getUvOverlay():
-    selected_objects = set(bpy.context.view_layer.objects.selected)
-    selected_objects.add(bpy.context.view_layer.objects.active)
     list = []
-    for obj in selected_objects:
-        data = getUvFromObject(obj)
-        for d in data:
+    for obj in _selected_and_active_objects():
+        for d in getUvFromObject(obj):
             list.append(d)
     return list
 
 def getUvFromObject(selected_object):
-    # selected_object = bpy.context.view_layer.objects.active
-    mode = selected_object.mode
-
-    if not (
-        hasattr(selected_object.data, "uv_layers")
-        and hasattr(selected_object.data.uv_layers, "active")
-        and selected_object.data.uv_layers.active
-    ):
+    if not _has_uvs(selected_object):
         logger.warning("does not have UV data.")
         return []
 
-    logger.debug("mode: %s", mode)
-    bm = None
-    data_copy = selected_object.data.copy()
-    bm = bmesh.new()
-    bm.from_mesh(data_copy)
+    logger.debug("mode: %s", selected_object.mode)
+    bm = _mesh_bmesh(selected_object)
+    try:
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+        data = get_island_info_from_bmesh(bm, True)
+        list = []
+        if not data:
+            return list
+        uv_layer = bm.loops.layers.uv.active
 
-    bm.verts.ensure_lookup_table()
-    bm.edges.ensure_lookup_table()
-    bm.faces.ensure_lookup_table()
-    # pprint(bm.faces)
-    data = get_island_info_from_bmesh(bm, True)
-    list = []
-    uv_layer = bm.loops.layers.uv.active
-
-    for d in data:
-        fcs = d["faces"]
-        for f in fcs:
-            loops = []
-            for u in f["face"].loops:
-                loop = [u[uv_layer].uv[0], 1 - u[uv_layer].uv[1]]
-                loops.append(loop)
-            list.append(loops)
-    return list
+        for d in data:
+            fcs = d["faces"]
+            for f in fcs:
+                loops = []
+                for u in f["face"].loops:
+                    loop = [u[uv_layer].uv[0], 1 - u[uv_layer].uv[1]]
+                    loops.append(loop)
+                list.append(loops)
+        return list
+    finally:
+        bm.free()
 
 #code here is taken or heavily inspired from pribambase made by lampysprites
 
 def get_fast_hash(): 
     raw_str = ""
-    selected_objects = set(bpy.context.view_layer.objects.selected)
-    if bpy.context.view_layer.objects.active is not None:
-        selected_objects.add(bpy.context.view_layer.objects.active)
     t = time()
-    for o in selected_objects:
+    for o in _selected_and_active_objects():
         raw_str+= o.name 
-        mode = o.mode
-        if not (
-            hasattr(o.data, "uv_layers")
-            and hasattr(o.data.uv_layers, "active")
-            and o.data.uv_layers.active
-        ):
+        if not _has_uvs(o):
             logger.warning("does not have UV data.")
             continue
-        logger.debug("mode: %s", mode)
-        bm = None
-        data_copy = o.data.copy()
-        bm = bmesh.new()
+        logger.debug("mode: %s", o.mode)
+        bm = _mesh_bmesh(o)
         try:
-            bm.from_mesh(data_copy)
-
             bm.verts.ensure_lookup_table()
             bm.edges.ensure_lookup_table()
             bm.faces.ensure_lookup_table()
@@ -1929,7 +1937,6 @@ def get_fast_hash():
             logger.error("Error in get_fast_hash: %s\n%s", e, traceback.format_exc())
         finally:
             bm.free()
-            bpy.data.meshes.remove(data_copy)
 
     logger.debug("gethash: %s", time() - t)
     return hash(raw_str)
