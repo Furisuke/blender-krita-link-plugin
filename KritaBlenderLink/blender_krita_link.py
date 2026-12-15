@@ -1,5 +1,5 @@
 from krita import Extension
-from krita import Krita, DockWidget, Notifier
+from krita import Krita, DockWidget, Notifier, Selection
 from threading import Timer, Thread
 import os as os
 import asyncio
@@ -18,6 +18,14 @@ from .qt_compat import (
     HexArgb,
     QCheckBox,
     QHBoxLayout,
+    QImage,
+    QPainter,
+    QPolygonF,
+    QPointF,
+    Antialiasing,
+    NoPen,
+    Format_Grayscale8,
+    pyqtSignal,
 )
 import time
 import traceback
@@ -39,6 +47,50 @@ from .logger import logger
 DOCKER_TITLE = "Blender Krita Link"
 
 
+def select_polygons(document, faces):
+    """Replace the document's selection with the given UV polygons.
+
+    faces: polygons as lists of [u, v] in image space (0..1, y down), as sent
+    by Blender. They are filled into an 8-bit mask that becomes the selection.
+    """
+    if document is None or not faces:
+        return
+    width, height = document.width(), document.height()
+    mask_image = QImage(width, height, Format_Grayscale8)
+    mask_image.fill(0)
+    painter = QPainter(mask_image)
+    painter.setRenderHint(Antialiasing, True)
+    painter.setPen(NoPen)
+    painter.setBrush(QColor(255, 255, 255))
+    for face in faces:
+        painter.drawPolygon(
+            QPolygonF([QPointF(u * width, v * height) for u, v in face])
+        )
+    painter.end()
+
+    bytes_per_line = mask_image.bytesPerLine()
+    bits = mask_image.constBits()
+    bits.setsize(bytes_per_line * height)
+    raw = bytes(bits)
+    if bytes_per_line != width:  # rows are padded to 4 bytes
+        raw = b"".join(
+            raw[y * bytes_per_line : y * bytes_per_line + width] for y in range(height)
+        )
+    selection = Selection()
+    selection.setPixelData(QByteArray(raw), 0, 0, width, height)
+    document.setSelection(selection)
+
+    # Document.setSelection() does not rebuild the selection outline, so the
+    # marching ants stay hidden. Inverting twice runs Krita's own selection
+    # commands, which do, and leaves the pixels exactly as they were.
+    invert = Krita.instance().action("invert_selection")
+    if invert is not None:
+        invert.trigger()
+        document.waitForDone()
+        invert.trigger()
+        document.waitForDone()
+
+
 class BlenderKritaLinkExtension(Extension):
     def __init__(self, parent):
         super().__init__(parent)
@@ -53,6 +105,9 @@ class BlenderKritaLinkExtension(Extension):
 
 
 class BlenderKritaLink(DockWidget):
+    # messages arrive on the connection thread; selections must be made on the UI thread
+    select_polygons_signal = pyqtSignal(object)
+
     listen_to_canvas_change = True
     connection: ConnectionManager | None = None
     advancedRefresh = 0  # 0 1 2 0-off 1-on 2-full
@@ -226,6 +281,9 @@ class BlenderKritaLink(DockWidget):
         # creating debounce for clicking send data too many times in a second
         self.send_pixels_debouncer = Debouncer(self.send_pixels, 0.2)
         connection_module.UV_REFRESH_HOOK = self.refresh_uv_overlay_now
+        self.select_polygons_signal.connect(
+            lambda faces: select_polygons(Krita.instance().activeDocument(), faces)
+        )
 
         # self.centralWidget.UVColorButton.clicked.connect(openColorDialog)
         self.central_widget.UVColorButton.installEventFilter(self.filter)
@@ -514,6 +572,12 @@ class BlenderKritaLink(DockWidget):
             action.setData(faces)
             action.trigger()
             action.setData([])
+        else:
+            # the "select_shapes" action comes from the optional C++ plugin
+            # (UVSelectionAddition), which is not available on every platform
+            # (e.g. macOS). Build the selection with the Python API instead.
+            logger.info("'select_shapes' not available, using the Python selection")
+            self.select_polygons_signal.emit(faces)
 
     def uv_to_new_layer(self):
         krita_instance = Krita.instance()

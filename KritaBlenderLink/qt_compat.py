@@ -72,6 +72,7 @@ try:
     NoPen = Qt.NoPen
     SolidLine = Qt.SolidLine
     Format_ARGB32 = QImage.Format_ARGB32
+    Format_Grayscale8 = QImage.Format_Grayscale8
 
 except (ImportError, ModuleNotFoundError):
     from PyQt6 import QtCore, QtGui, QtWidgets, uic
@@ -138,3 +139,4 @@ except (ImportError, ModuleNotFoundError):
     NoPen = Qt.PenStyle.NoPen
     SolidLine = Qt.PenStyle.SolidLine
     Format_ARGB32 = QImage.Format.Format_ARGB32
+    Format_Grayscale8 = QImage.Format.Format_Grayscale8
