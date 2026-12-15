@@ -28,6 +28,7 @@ from .qt_compat import (
     pyqtSignal,
     QSpinBox,
     QLabel,
+    QObject,
 )
 import time
 import traceback
@@ -94,6 +95,40 @@ def select_polygons(document, faces, grow=0):
         document.waitForDone()
         invert.trigger()
         document.waitForDone()
+
+
+def node_signature(node):
+    """Properties of a layer and its children that change the composited image
+    without a canvas stroke: order, visibility, opacity, blending mode, alpha
+    inheritance."""
+    pass_through = getattr(node, "passThroughMode", None)
+    return (
+        node.name(),
+        node.type(),
+        node.visible(),
+        node.opacity(),
+        node.blendingMode(),
+        node.inheritAlpha(),
+        pass_through() if callable(pass_through) else None,
+        tuple(node_signature(child) for child in node.childNodes()),
+    )
+
+
+def linked_signature(linked_images, doc):
+    """Signature of what is linked from doc: the linked layers themselves, or
+    the whole tree for a document link. None when nothing in doc is linked.
+    Watching only linked layers keeps hidden nodes elsewhere (such as the
+    reference images layer) from causing sends."""
+    signature = []
+    for name in sorted(linked_images):
+        linked = linked_images[name]
+        if linked.get("document") != doc:
+            continue
+        if linked.get("type") == "layer" and linked.get("layer") is not None:
+            signature.append((name, node_signature(linked["layer"])))
+        else:
+            signature.append((name, node_signature(doc.rootNode())))
+    return tuple(signature) if signature else None
 
 
 class BlenderKritaLinkExtension(Extension):
@@ -333,6 +368,7 @@ class BlenderKritaLink(DockWidget):
         self.central_widget.ImagesFrame.layout().addWidget(ImageList.instance)
 
         app_notifier.viewCreated.connect(self.attach_uv_viewer)
+        app_notifier.viewCreated.connect(lambda *_: self.attach_layer_model_listener())
         app_notifier.viewCreated.connect(self.attach_shortcuts_listeners)
 
         logger.debug("central_widget details: %s %s", self.central_widget, self.central_widget.ConnectButton)
@@ -414,6 +450,7 @@ class BlenderKritaLink(DockWidget):
         Krita.instance().notifier().imageClosed.connect(self.get_image_data)
 
     def connect_blender(self):
+        self.attach_layer_model_listener()
         self.connection.connect(
             self.on_blender_connected,
             lambda: (
@@ -516,6 +553,47 @@ class BlenderKritaLink(DockWidget):
                 )
 
         Thread(target=write_mem).start()
+
+    def attach_layer_model_listener(self):
+        """Send on layer property changes too (opacity, visibility, blending
+        mode, order...): they happen in the Layers docker, not on the canvas,
+        so the canvas event filter never sees them."""
+        if not hasattr(self, "_layer_models"):
+            self._layer_models = set()
+            self._layer_signatures = {}
+        window = Krita.instance().activeWindow()
+        if window is None:
+            return
+        layer_box = window.qwindow().findChild(QObject, "KisLayerBox")
+        if layer_box is None:
+            return
+        for obj in layer_box.findChildren(QObject):
+            if obj.metaObject().className() != "KisNodeModel" or id(obj) in self._layer_models:
+                continue
+            self._layer_models.add(id(obj))
+            for signal_name in ("dataChanged", "rowsInserted", "rowsRemoved", "rowsMoved", "layoutChanged"):
+                getattr(obj, signal_name).connect(lambda *_: self.on_layer_model_change())
+            logger.info("listening to layer property changes")
+
+    def on_layer_model_change(self):
+        if not Settings.getSetting("listenCanvas"):
+            return
+        doc = Krita.instance().activeDocument()
+        if doc is None:
+            return
+        try:
+            signature = linked_signature(self.connection.linked_images, doc)
+        except Exception as e:
+            logger.debug("layer signature failed: %s", e)
+            return
+        key = id(doc)
+        previous = self._layer_signatures.get(key)
+        self._layer_signatures[key] = signature
+        # thumbnails also emit dataChanged while painting; only real property
+        # changes (not the first look at a document) trigger a send
+        if signature is not None and previous is not None and previous != signature:
+            logger.debug("layer properties changed, sending")
+            self.on_update_image({"paint": False})
 
     def on_listen_change(self, checked):
         logger.info("draw Listen changed: %s", checked)
