@@ -147,6 +147,8 @@ class BlenderKritaLinkExtension(Extension):
 class BlenderKritaLink(DockWidget):
     # messages arrive on the connection thread; selections must be made on the UI thread
     select_polygons_signal = pyqtSignal(object)
+    # runs a callable on the UI thread; emitted from the UI thread it runs at once
+    ui_call_signal = pyqtSignal(object)
 
     listen_to_canvas_change = True
     connection: ConnectionManager | None = None
@@ -340,6 +342,7 @@ class BlenderKritaLink(DockWidget):
         # creating debounce for clicking send data too many times in a second
         self.send_pixels_debouncer = Debouncer(self.send_pixels, 0.2)
         connection_module.UV_REFRESH_HOOK = self.refresh_uv_overlay_now
+        self.ui_call_signal.connect(self._run_ui_call)
         self.select_polygons_signal.connect(
             lambda faces: select_polygons(
                 Krita.instance().activeDocument(), faces, self.select_grow_pixels()
@@ -451,15 +454,16 @@ class BlenderKritaLink(DockWidget):
 
     def connect_blender(self):
         self.attach_layer_model_listener()
+        # both callbacks are called from the connection thread
         self.connection.connect(
-            self.on_blender_connected,
-            lambda: (
+            lambda: self.on_ui(self.on_blender_connected),
+            lambda: self.on_ui(lambda: (
                 self.central_widget.ConnectionStatus.setText(
                     "Status: blender disconnected",
                 ),
                 UvOverlay.set_polygons([]),
                 ImageList.instance.clear_signal.emit(),
-            ),
+            )),
         )
         win = Krita.instance().activeWindow().qwindow()
         if not self.avc_connected:
@@ -480,7 +484,7 @@ class BlenderKritaLink(DockWidget):
             self.connection.linked_document in Krita.instance().documents(),
         )
         images = asyncio.run(self.connection.request({"type": "GET_IMAGES"}))
-        self.central_widget.image_search.setText("")
+        self.on_ui(lambda: self.central_widget.image_search.setText(""))
 
         ImageList.instance.refresh_signal.emit(images["data"])
         kv = [(key, value) for key, value in self.connection.linked_images.items()]
@@ -657,7 +661,24 @@ class BlenderKritaLink(DockWidget):
         Settings.setSetting(key, state == Checked or state == 2)
         self.refresh_uv_overlay_now()
 
+    def _run_ui_call(self, fn):
+        try:
+            fn()
+        except Exception as e:
+            logger.error("UI call failed: %s\n%s", e, traceback.format_exc())
+
+    def on_ui(self, fn):
+        """Qt widgets may only be touched from the UI thread, but connection
+        callbacks, message listeners and debouncer timers run on worker
+        threads. Walking the widget tree there (findChild) while the UI thread
+        changes it crashed Krita on reconnect."""
+        self.ui_call_signal.emit(fn)
+
     def refresh_uv_overlay_now(self):
+        # also called from worker threads (link/unlink, debounced sends)
+        self.on_ui(self._refresh_uv_overlay_now)
+
+    def _refresh_uv_overlay_now(self):
         self.uv_overlay_debouncer.last_time = 0
         self.uv_overlay_debouncer.cal()
 
@@ -709,6 +730,10 @@ class BlenderKritaLink(DockWidget):
 
     def handle_uv_overlay(self, message):
         logger.debug("handle_uv_overlay")
+        # message listeners run on the connection thread
+        self.on_ui(lambda: self._apply_uv_overlay(message))
+
+    def _apply_uv_overlay(self, message):
         UvOverlay.set_polygons(message["data"])
         for ov in UvOverlay.INSTANCES_SET:
             if not sip.isdeleted(ov):
